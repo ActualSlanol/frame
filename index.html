@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>유튜브 프레임 뷰어</title>
+<style>
+:root{color-scheme:dark;--bg:#161718;--panel:#242628;--line:#3b3e41;--ink:#f3f3f1;--dim:#a9adb0;--hot:#ff5a36}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,"Apple SD Gothic Neo",sans-serif;
+ padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+main{max-width:1180px;margin:auto;padding:12px 14px 28px}
+button,input,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 12px}
+button{cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+button:active{background:var(--line)}
+:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+form{display:flex;gap:8px;margin:0}
+form input{flex:1}
+.go{background:var(--hot);border-color:var(--hot);color:#1b0600;font-weight:700}
+#msg{margin:10px 0;color:#ffc2b3}#msg:empty{display:none}
+#stage{position:relative;margin:10px auto;aspect-ratio:16/9;width:min(100%,calc(62vh*16/9));background:#000}
+#stage iframe,#player{position:absolute;inset:0;width:100%;height:100%;border:0}
+#shield{position:absolute;inset:0;display:none}
+.read{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 20px;font-variant-numeric:tabular-nums}
+#num{font-size:clamp(40px,9vw,64px);font-weight:700;line-height:1.1}
+.dim{color:var(--dim)}
+#bar{width:100%;padding:0;border:0;background:none;accent-color:var(--hot)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:center}
+.steps button{flex:1 1 60px;font-weight:600}
+.row label{display:flex;align-items:center;gap:6px;color:var(--dim)}
+.row label>*{color:var(--ink)}
+#goto{width:120px}
+#marks{list-style:none;margin:0;padding:0;font-variant-numeric:tabular-nums}
+#marks li{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:6px 0}
+#marks span{flex:1}
+summary{padding:12px 0;cursor:pointer}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:0}dt{font-weight:700}dd{margin:0;color:var(--dim)}
+</style>
+</head>
+<body>
+<main>
+<form id="load"><input id="url" aria-label="유튜브 주소" placeholder="유튜브 주소 붙여넣기" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="go">열기</button></form>
+<div id="msg" role="status"></div>
+<div id="stage"><div id="player"></div><div id="shield"></div></div>
+
+<div class="read"><div id="num">–</div><div id="total" class="dim"></div><div id="time"></div></div>
+<input id="bar" type="range" min="0" max="0" value="0" aria-label="프레임 위치" tabindex="-1">
+
+<div class="row steps">
+<button data-step="-10">−10</button><button data-step="-1">−1</button>
+<button id="play">재생</button>
+<button data-step="1">+1</button><button data-step="10">+10</button>
+</div>
+<div class="row">
+<label>FPS <select id="fps">
+<option value="24000/1001">23.976</option><option value="24">24</option><option value="25">25</option>
+<option value="30000/1001">29.97</option><option value="30" selected>30</option><option value="50">50</option>
+<option value="60000/1001">59.94</option><option value="60">60</option></select></label>
+<label>첫 프레임 <select id="base"><option value="0">0번</option><option value="1">1번</option></select></label>
+<label>속도 <select id="rate"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select></label>
+<label>이동 <input id="goto" type="text" inputmode="numeric" placeholder="프레임 번호" autocomplete="off"></label>
+<button id="mark">표시 추가</button><button id="mute">소리 켜기</button>
+</div>
+<ul id="marks"></ul>
+
+<details open><summary>키보드 단축키</summary><dl>
+<dt>← →</dt><dd>1프레임 (누르고 있으면 연속)</dd>
+<dt>⇧ + ← →</dt><dd>10프레임</dd>
+<dt>↑ ↓</dt><dd>1초 뒤 / 앞</dd>
+<dt>Space</dt><dd>재생 / 정지</dd>
+<dt>G</dt><dd>번호 입력 후 Return으로 이동, Esc로 취소</dd>
+<dt>M</dt><dd>현재 프레임 표시</dd>
+<dt>S</dt><dd>소리 켜기 / 끄기</dd>
+<dt>, .</dt><dd>1프레임 (← →와 동일)</dd>
+</dl></details>
+</main>
+<script>
+{
+const $=i=>document.getElementById(i);
+const store={get(k){try{return localStorage.getItem('fv-'+k)}catch{return null}},set(k,v){try{localStorage.setItem('fv-'+k,v)}catch{}}};
+let yt=null,ready=false,primed=false,want=false,playing=false;
+let cur=0,startAt=0,marks=[],snapT=0,seekT=0,lastSeek=0;
+
+const fps=()=>{const [a,b]=$('fps').value.split('/');return a/(b||1)};
+const base=()=>+$('base').value;
+const dur=()=>primed?yt.getDuration()||0:0;
+const last=()=>Math.max(0,Math.ceil(dur()*fps()-0.01)-1);
+const clamp=f=>Math.max(0,Math.min(last(),f));
+const frameAt=t=>Math.floor(t*fps()+1e-3);
+const say=t=>$('msg').textContent=t;
+const p2=n=>String(n).padStart(2,'0');
+function clock(f){
+  const t=f/fps(),s=Math.floor(t+1e-6);
+  return `${p2(Math.floor(s/60))}:${p2(s%60)}.${String(Math.floor((t-s)*1000+1e-3)).padStart(3,'0')}`;
+}
+function draw(){
+  if(!primed)return;
+  $('num').textContent=cur+base();
+  $('total').textContent='/ '+(last()+base());
+  $('time').textContent=clock(cur);
+  $('bar').max=last();$('bar').value=cur;
+  $('play').textContent=want?'정지':'재생';
+}
+// 프레임 경계에서 반올림 오차가 나지 않도록 프레임의 한가운데 시각으로 이동한다.
+// 키를 누르고 있을 때는 이동 요청을 합쳐서 보낸다.
+function seek(){
+  clearTimeout(seekT);
+  const run=()=>{lastSeek=Date.now();yt.seekTo(Math.min((cur+.5)/fps(),Math.max(0,dur()-.001)),true)};
+  const wait=70-(Date.now()-lastSeek);
+  wait>0?seekT=setTimeout(run,wait):run();
+}
+function halt(){
+  clearTimeout(snapT);
+  if(want||playing){cur=clamp(frameAt(yt.getCurrentTime()));want=playing=false;yt.pauseVideo()}
+}
+function jump(f){if(!primed)return;halt();cur=clamp(f);seek();draw()}
+function step(n){if(!primed)return;halt();jump(cur+n)}
+function toggle(){
+  if(!primed){if(ready)yt.playVideo();return}
+  if(want){
+    want=false;yt.pauseVideo();
+    clearTimeout(snapT);
+    snapT=setTimeout(()=>{playing=false;cur=clamp(frameAt(yt.getCurrentTime()));seek();draw()},150);
+  }else{clearTimeout(snapT);clearTimeout(seekT);if(cur>=last()){cur=0;seek()}want=true;yt.playVideo()}
+  draw();
+}
+function toggleMute(){
+  if(!primed)return;
+  const m=yt.isMuted();m?yt.unMute():yt.mute();
+  $('mute').textContent=m?'소리 끄기':'소리 켜기';
+}
+function refocus(){
+  if(document.activeElement&&document.activeElement.tagName==='IFRAME')document.activeElement.blur();
+  window.focus();
+}
+function onState(e){
+  if(e.data===1){
+    if(!primed){
+      primed=true;want=false;yt.pauseVideo();
+      $('shield').style.display='block';
+      say('');refocus();cur=clamp(frameAt(startAt));seek();draw();return;
+    }
+    if(!want){yt.pauseVideo();return}
+    playing=true;yt.setPlaybackRate(+$('rate').value);
+  }
+  if(e.data===0&&primed){want=playing=false;cur=last();seek();yt.pauseVideo();draw()}
+}
+function onError(e){
+  say({2:'주소가 올바르지 않습니다.',100:'삭제되었거나 비공개인 영상입니다.',101:'소유자가 외부 재생을 막아 둔 영상입니다.',150:'소유자가 외부 재생을 막아 둔 영상입니다.',
+  153:'오류 153: 이 파일을 https 주소에 올려서 열어야 유튜브가 재생을 허용합니다.'}[e.data]||'재생 오류 '+e.data);
+}
+function parse(s){
+  s=s.trim();
+  if(/^[\w-]{11}$/.test(s))return{id:s,t:0};
+  try{
+    const u=new URL(/^https?:/i.test(s)?s:'https://'+s),h=u.hostname.replace(/^(www|m|music)\./,'');
+    let id='';
+    if(h==='youtu.be')id=u.pathname.split('/')[1];
+    else if(h==='youtube.com'||h==='youtube-nocookie.com')id=u.searchParams.get('v')||(u.pathname.match(/^\/(?:shorts|embed|live|v)\/([^/]+)/)||[])[1];
+    if(!/^[\w-]{11}$/.test(id||''))return null;
+    const q=u.searchParams.get('t')||u.searchParams.get('start')||'',m=q.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/)||[];
+    return{id,t:(m[1]||0)*3600+(m[2]||0)*60+ +(m[3]||0)};
+  }catch{return null}
+}
+let api;
+function loadApi(){
+  return api||=new Promise((ok,no)=>{
+    window.onYouTubeIframeAPIReady=ok;
+    const s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';
+    s.onerror=()=>{api=null;no()};document.head.append(s);
+  });
+}
+async function open(text){
+  const v=parse(text);
+  if(!v){say('유튜브 주소를 확인해 주세요.');return}
+  store.set('url',text);
+  clearTimeout(snapT);clearTimeout(seekT);
+  primed=ready=want=playing=false;cur=0;startAt=v.t;marks=[];drawMarks();
+  $('num').textContent='–';$('total').textContent=$('time').textContent='';$('play').textContent='재생';
+  $('mute').textContent='소리 켜기';
+  $('shield').style.display='none';
+  say('불러오는 중입니다. 자동으로 시작되지 않으면 영상을 한 번 탭하세요.');
+  try{await loadApi()}catch{say('유튜브에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.');return}
+  if(yt)yt.destroy();
+  document.querySelectorAll('#stage iframe,#player').forEach(e=>e.remove());
+  const d=document.createElement('div');d.id='player';$('stage').prepend(d);
+  const vars={playsinline:1,autoplay:1,mute:1,controls:0,disablekb:1,fs:0,rel:0,iv_load_policy:3};
+  if(/^http/.test(location.protocol))vars.origin=location.origin;
+  yt=new YT.Player('player',{videoId:v.id,width:'100%',height:'100%',playerVars:vars,
+    events:{onReady(e){ready=true;e.target.mute();e.target.playVideo()},onStateChange:onState,onError}});
+}
+function drawMarks(){
+  $('marks').replaceChildren(...marks.map((f,i)=>{
+    const li=document.createElement('li'),s=document.createElement('span'),a=document.createElement('button'),x=document.createElement('button');
+    a.textContent=f+base();a.onclick=()=>jump(f);
+    s.textContent=clock(f)+(i?`  (앞 표시에서 +${f-marks[i-1]}프레임)`:'');
+    x.textContent='삭제';x.onclick=()=>{marks.splice(i,1);drawMarks()};
+    li.append(a,s,x);return li;
+  }));
+}
+function mark(){if(!primed)return;halt();seek();if(!marks.includes(cur)){marks.push(cur);marks.sort((a,b)=>a-b)}drawMarks();draw()}
+
+(function tick(){
+  if(primed&&want&&playing){cur=clamp(frameAt(yt.getCurrentTime()));draw()}
+  requestAnimationFrame(tick);
+})();
+
+// 한글 자판에서도 동작하도록 e.key가 아닌 e.code를 쓴다.
+addEventListener('keydown',e=>{
+  const el=e.target,typing=el.id==='url'||el.id==='goto';
+  if(el.id==='goto'&&!e.isComposing){
+    if(e.key==='Enter'){e.preventDefault();const n=parseInt(el.value,10);if(!isNaN(n))jump(n-base());el.value='';el.blur();return}
+    if(e.key==='Escape'){el.value='';el.blur();return}
+  }
+  if(typing||e.metaKey||e.ctrlKey||e.altKey)return;
+  const act={ArrowLeft:()=>step(e.shiftKey?-10:-1),ArrowRight:()=>step(e.shiftKey?10:1),Comma:()=>step(-1),Period:()=>step(1),
+    ArrowUp:()=>step(-Math.round(fps())),ArrowDown:()=>step(Math.round(fps())),
+    Space:()=>e.repeat||toggle(),KeyG:()=>$('goto').focus(),KeyM:()=>e.repeat||mark(),KeyS:()=>e.repeat||toggleMute()}[e.code||e.key];
+  if(act){e.preventDefault();act()}
+},true);
+// 버튼에 포커스가 있을 때 Space가 버튼까지 누르는 것을 막는다.
+addEventListener('keyup',e=>{if(e.code==='Space'&&!/^(url|goto)$/.test(e.target.id))e.preventDefault()},true);
+addEventListener('blur',()=>setTimeout(()=>{if(primed&&document.activeElement?.tagName==='IFRAME')refocus()},0));
+
+$('load').onsubmit=e=>{e.preventDefault();$('url').blur();open($('url').value)};
+document.querySelectorAll('[data-step]').forEach(b=>b.onclick=()=>step(+b.dataset.step));
+$('play').onclick=$('shield').onclick=toggle;
+$('mark').onclick=mark;$('mute').onclick=toggleMute;
+$('bar').oninput=e=>jump(+e.target.value);
+$('fps').onchange=e=>{
+  store.set('fps',e.target.value);e.target.blur();marks=[];drawMarks();
+  if(primed){if(!want)cur=clamp(frameAt(yt.getCurrentTime()));draw()}
+};
+$('base').onchange=e=>{store.set('base',e.target.value);e.target.blur();draw();drawMarks()};
+$('rate').onchange=e=>{e.target.blur();if(primed)yt.setPlaybackRate(+e.target.value)};
+for(const k of['fps','base']){const v=store.get(k);if(v&&[...$(k).options].some(o=>o.value===v))$(k).value=v}
+$('url').value=store.get('url')||'';
+if(location.protocol==='file:')say('파일을 직접 열면 유튜브가 재생을 막습니다(오류 153). https 주소에 올려서 열어 주세요.');
+}
+</script>
+</body>
+</html>
