@@ -61,7 +61,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:0}dt{font-wei
 <label>첫 프레임 <select id="base"><option value="0">0번</option><option value="1">1번</option></select></label>
 <label>속도 <select id="rate"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select></label>
 <label>이동 <input id="goto" type="text" inputmode="numeric" placeholder="프레임 번호" autocomplete="off"></label>
-<button id="mark">표시 추가</button><button id="mute">소리 켜기</button>
+<button id="mark">표시 추가</button><button id="mute">소리 켜기</button><button id="touch" aria-pressed="false">광고 건너뛰기용 터치: 꺼짐</button>
 </div>
 <ul id="marks"></ul>
 
@@ -73,6 +73,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:0}dt{font-wei
 <dt>G</dt><dd>번호 입력 후 Return으로 이동, Esc로 취소</dd>
 <dt>M</dt><dd>현재 프레임 표시</dd>
 <dt>S</dt><dd>소리 켜기 / 끄기</dd>
+<dt>T</dt><dd>영상 직접 터치 켜기 / 끄기 (광고 건너뛰기용)</dd>
 <dt>, .</dt><dd>1프레임 (← →와 동일)</dd>
 </dl></details>
 </main>
@@ -81,6 +82,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:0}dt{font-wei
 const $=i=>document.getElementById(i);
 const store={get(k){try{return localStorage.getItem('fv-'+k)}catch{return null}},set(k,v){try{localStorage.setItem('fv-'+k,v)}catch{}}};
 let yt=null,ready=false,primed=false,want=false,playing=false;
+let touch=false;
 let cur=0,startAt=0,marks=[],snapT=0,seekT=0,lastSeek=0;
 
 const fps=()=>{const [a,b]=$('fps').value.split('/');return a/(b||1)};
@@ -131,6 +133,12 @@ function toggleMute(){
   const m=yt.isMuted();m?yt.unMute():yt.mute();
   $('mute').textContent=m?'소리 끄기':'소리 켜기';
 }
+// 켜져 있는 동안은 유튜브 화면을 직접 누를 수 있고, 툴이 재생을 멈추지 않는다.
+function setTouch(on){
+  touch=on;$('shield').style.display=on||!primed?'none':'block';
+  $('touch').textContent='광고 건너뛰기용 터치: '+(on?'켜짐':'꺼짐');$('touch').setAttribute('aria-pressed',on);
+  if(!on)refocus();
+}
 function refocus(){
   if(document.activeElement&&document.activeElement.tagName==='IFRAME')document.activeElement.blur();
   window.focus();
@@ -142,9 +150,11 @@ function onState(e){
       $('shield').style.display='block';
       say('');refocus();cur=clamp(frameAt(startAt));seek();draw();return;
     }
-    if(!want){yt.pauseVideo();return}
+    if(!want&&!touch){yt.pauseVideo();return}
+    want=true;
     playing=true;yt.setPlaybackRate(+$('rate').value);
   }
+  if(e.data===2&&primed&&touch&&want){want=playing=false;cur=clamp(frameAt(yt.getCurrentTime()));draw()}
   if(e.data===0&&primed){want=playing=false;cur=last();seek();yt.pauseVideo();draw()}
 }
 function onError(e){
@@ -180,7 +190,7 @@ async function open(text){
   primed=ready=want=playing=false;cur=0;startAt=v.t;marks=[];drawMarks();
   $('num').textContent='–';$('total').textContent=$('time').textContent='';$('play').textContent='재생';
   $('mute').textContent='소리 켜기';
-  $('shield').style.display='none';
+  setTouch(false);
   say('불러오는 중입니다. 자동으로 시작되지 않으면 영상을 한 번 탭하세요.');
   try{await loadApi()}catch{say('유튜브에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.');return}
   if(yt)yt.destroy();
@@ -217,17 +227,17 @@ addEventListener('keydown',e=>{
   if(typing||e.metaKey||e.ctrlKey||e.altKey)return;
   const act={ArrowLeft:()=>step(e.shiftKey?-10:-1),ArrowRight:()=>step(e.shiftKey?10:1),Comma:()=>step(-1),Period:()=>step(1),
     ArrowUp:()=>step(-Math.round(fps())),ArrowDown:()=>step(Math.round(fps())),
-    Space:()=>e.repeat||toggle(),KeyG:()=>$('goto').focus(),KeyM:()=>e.repeat||mark(),KeyS:()=>e.repeat||toggleMute()}[e.code||e.key];
+    Space:()=>e.repeat||toggle(),KeyG:()=>$('goto').focus(),KeyM:()=>e.repeat||mark(),KeyS:()=>e.repeat||toggleMute(),KeyT:()=>e.repeat||setTouch(!touch)}[e.code||e.key];
   if(act){e.preventDefault();act()}
 },true);
 // 버튼에 포커스가 있을 때 Space가 버튼까지 누르는 것을 막는다.
 addEventListener('keyup',e=>{if(e.code==='Space'&&!/^(url|goto)$/.test(e.target.id))e.preventDefault()},true);
-addEventListener('blur',()=>setTimeout(()=>{if(primed&&document.activeElement?.tagName==='IFRAME')refocus()},0));
+addEventListener('blur',()=>setTimeout(()=>{if(primed&&!touch&&document.activeElement?.tagName==='IFRAME')refocus()},0));
 
 $('load').onsubmit=e=>{e.preventDefault();$('url').blur();open($('url').value)};
 document.querySelectorAll('[data-step]').forEach(b=>b.onclick=()=>step(+b.dataset.step));
 $('play').onclick=$('shield').onclick=toggle;
-$('mark').onclick=mark;$('mute').onclick=toggleMute;
+$('touch').onclick=()=>setTouch(!touch);$('mark').onclick=mark;$('mute').onclick=toggleMute;
 $('bar').oninput=e=>jump(+e.target.value);
 $('fps').onchange=e=>{
   store.set('fps',e.target.value);e.target.blur();marks=[];drawMarks();
